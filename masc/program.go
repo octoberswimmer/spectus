@@ -15,7 +15,6 @@ import (
 	"github.com/octoberswimmer/masc"
 	"github.com/octoberswimmer/masc/elem"
 	"github.com/octoberswimmer/masc/event"
-	"github.com/octoberswimmer/spectus/internal/markdown"
 	"github.com/octoberswimmer/spectus/internal/merge"
 	"github.com/octoberswimmer/spectus/internal/pending"
 )
@@ -98,6 +97,11 @@ type Program struct {
 
 	// Render-time cache to avoid recomputing expensive operations
 	cachedHasPendingChanges bool
+	markdown                markdownCache
+
+	// boardVersion changes whenever a message may affect the filter bar,
+	// board, or due panel, which are skipped during rendering otherwise.
+	boardVersion uint64
 }
 
 func NewProgram(cfg ClientConfig) *Program {
@@ -112,6 +116,25 @@ func (p *Program) Init() masc.Cmd {
 }
 
 func (p *Program) Update(msg masc.Msg) (masc.Model, masc.Cmd) {
+	if !modalOnlyMsg(msg) {
+		p.boardVersion++
+	}
+	return p.update(msg)
+}
+
+// modalOnlyMsg reports whether msg changes only state that is read by modals,
+// such as form fields typed into on each keystroke.
+func modalOnlyMsg(msg masc.Msg) bool {
+	switch msg.(type) {
+	case UpdateFormField, UpdateCommitMessage, SetTagSuggestionsOpen, SelectTagSuggestion,
+		UpdateDetailSubtaskField, AddFormSubtask, ToggleFormSubtask, UpdateFormSubtaskText,
+		UpdateFormSubtaskDueDate, DeleteFormSubtask, UpdateArchiveSearch:
+		return true
+	}
+	return false
+}
+
+func (p *Program) update(msg masc.Msg) (masc.Model, masc.Cmd) {
 	switch msg := msg.(type) {
 	case SetSession:
 		return p.handleSession(msg)
@@ -679,7 +702,7 @@ func (p *Program) Render(send func(masc.Msg)) masc.ComponentOrHTML {
 
 	return elem.Div(
 		p.renderHeader(send),
-		masc.If(p.repoLoaded, p.renderFilterBar(send)),
+		masc.If(p.repoLoaded, cachedRegion(p.boardVersion, p.renderFilterBar)),
 		elem.Main(
 			masc.Markup(
 				masc.Class("container"),
@@ -690,13 +713,13 @@ func (p *Program) Render(send func(masc.Msg)) masc.ComponentOrHTML {
 			),
 			masc.If(!p.repoLoaded && !p.loading && p.repoInstallRequired, p.renderRepoInstallPrompt()),
 			masc.If(!p.repoLoaded && !p.loading && !p.repoInstallRequired, p.renderWelcome()),
-			masc.If(p.repoLoaded, p.renderBoard(send)),
+			masc.If(p.repoLoaded, cachedRegion(p.boardVersion, p.renderBoard)),
 			masc.If(p.error != "", p.renderError()),
 		),
 		p.renderLoadingOverlay(),
 		p.renderNotification(),
 		p.renderModal(send),
-		masc.If(p.repoLoaded, p.renderDuePanel(send)),
+		masc.If(p.repoLoaded, cachedRegion(p.boardVersion, p.renderDuePanel)),
 	)
 }
 
@@ -1426,7 +1449,7 @@ func (p *Program) renderTaskCard(task Task, send func(masc.Msg)) masc.ComponentO
 		masc.If(task.Description != "", elem.Div(
 			masc.Markup(
 				masc.Class("task-description"),
-				masc.UnsafeHTML(markdown.ToHTML(task.Description)),
+				masc.UnsafeHTML(p.markdown.ToHTML(task.Description)),
 			),
 		)),
 		elem.Div(
@@ -1598,7 +1621,7 @@ func (p *Program) renderDetailModal(send func(masc.Msg)) masc.ComponentOrHTML {
 						elem.Div(masc.Markup(
 							masc.Style("line-height", "1.6"),
 							masc.Style("color", "var(--text)"),
-							masc.UnsafeHTML(markdown.ToHTML(task.Description)),
+							masc.UnsafeHTML(p.markdown.ToHTML(task.Description)),
 						)),
 					)),
 					elem.Div(
@@ -1683,7 +1706,7 @@ func (p *Program) renderDetailModal(send func(masc.Msg)) masc.ComponentOrHTML {
 							masc.Style("padding", "1rem"),
 							masc.Style("border-radius", "8px"),
 							masc.Style("border-left", "4px solid var(--primary)"),
-							masc.UnsafeHTML(markdown.ToHTML(task.Notes)),
+							masc.UnsafeHTML(p.markdown.ToHTML(task.Notes)),
 						)),
 					)),
 				),
@@ -2226,7 +2249,7 @@ func (p *Program) renderArchiveModal(send func(masc.Msg)) masc.ComponentOrHTML {
 				),
 			),
 			masc.If(task.Description != "", elem.Div(
-				masc.Markup(masc.Class("archive-description"), masc.UnsafeHTML(markdown.ToHTML(task.Description))),
+				masc.Markup(masc.Class("archive-description"), masc.UnsafeHTML(p.markdown.ToHTML(task.Description))),
 			)),
 			masc.If(len(pills) > 0, elem.Div(
 				append([]masc.MarkupOrChild{masc.Markup(masc.Class("archive-tags"))}, toMarkupChildren(pills)...)...,
