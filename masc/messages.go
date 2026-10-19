@@ -332,3 +332,30 @@ const (
 	ModalCommit  ModalMode = "commit"
 	ModalTodo    ModalMode = "todo"
 )
+
+// AddFormNote adds a note dated today to the form
+type AddFormNote struct {
+	Text string
+}
+
+// UpdateFormNoteText updates a form note's text
+type UpdateFormNoteText struct {
+	Index int
+	Value string
+}
+
+// DeleteFormNote deletes a form note
+type DeleteFormNote struct {
+	Index int
+}
+
+// UpdateDetailNoteText updates the new note input in the detail view
+type UpdateDetailNoteText struct {
+	Value string
+}
+
+// AddTaskNote adds a note dated today to a task
+type AddTaskNote struct {
+	TaskID string
+	Text   string
+}

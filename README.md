@@ -7,6 +7,7 @@ Spectus is a port of [MarkdownTaskManager](https://github.com/ioniks/MarkdownTas
 ## Features
 - Load a repo + markdown paths from the UI.
 - Edit tasks, subtasks, tags, and columns.
+- Add dated notes to tasks, shown newest first.
 - Archive and restore tasks.
 - Commit changes directly to the repo (default branch).
 - Persist repo settings in localStorage per user.
@@ -75,6 +76,21 @@ To enable real-time sync when other users commit changes:
 4. Subscribe to "Push" events
 
 When another user commits changes to `kanban.md` or `archive.md`, all connected clients will automatically sync.
+
+## Task Notes
+Each note is entered on its own from the task detail view or the edit form, and is stamped with the current date. Notes are listed newest first. In the markdown, each note is a list item under `**Notes**:`:
+
+```markdown
+**Notes**:
+- 2026-10-19: Sent the draft to review
+- 2026-10-12: Started
+```
+
+Notes text written before this format, or any other text in the Notes section that is not a dated list item, is kept unchanged as a single undated note listed after the dated notes.
+
+When you open the commit dialog, the commit message defaults to the notes added since the last commit, each written as `<task title>: <note text>` without its date, with a blank line between notes. Editing the message replaces the default.
+
+When remote changes are merged with uncommitted local changes, notes added on either side are kept.
 
 ## File Structure
 - `kanban.md` - Active tasks organized by column

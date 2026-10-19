@@ -2,6 +2,8 @@
 
 package main
 
+import "github.com/octoberswimmer/spectus/internal/notes"
+
 // ClientConfig holds client-side configuration
 type ClientConfig struct {
 	DefaultRepo   string `json:"default_repo"`
@@ -72,7 +74,7 @@ type Task struct {
 	Completed   string
 	Description string
 	Subtasks    []Subtask
-	Notes       string
+	Notes       []notes.Note
 }
 
 // GetID returns the task ID

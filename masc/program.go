@@ -16,6 +16,7 @@ import (
 	"github.com/octoberswimmer/masc/elem"
 	"github.com/octoberswimmer/masc/event"
 	"github.com/octoberswimmer/spectus/internal/merge"
+	"github.com/octoberswimmer/spectus/internal/notes"
 	"github.com/octoberswimmer/spectus/internal/pending"
 )
 
@@ -32,7 +33,7 @@ type TaskForm struct {
 	Created     string
 	Completed   string
 	Description string
-	Notes       string
+	Notes       []notes.Note
 	Subtasks    []Subtask
 }
 
@@ -62,7 +63,10 @@ type Program struct {
 	lastSavedKanban  string
 	lastSavedArchive string
 
-	commitMessageDraft   string
+	commitMessageDraft string
+	// commitMessageDefault is the draft generated from added notes, which is
+	// regenerated when the commit modal opens if the draft was not edited.
+	commitMessageDefault string
 	commitDiff           string
 	pendingCommitKanban  string
 	pendingCommitArchive string
@@ -92,6 +96,8 @@ type Program struct {
 	newSubtaskDue     string
 	detailSubtaskText string
 	detailSubtaskDue  string
+	newNoteText       string
+	detailNoteText    string
 
 	dragDrop DragDropState
 
@@ -128,7 +134,8 @@ func modalOnlyMsg(msg masc.Msg) bool {
 	switch msg.(type) {
 	case UpdateFormField, UpdateCommitMessage, SetTagSuggestionsOpen, SelectTagSuggestion,
 		UpdateDetailSubtaskField, AddFormSubtask, ToggleFormSubtask, UpdateFormSubtaskText,
-		UpdateFormSubtaskDueDate, DeleteFormSubtask, UpdateArchiveSearch:
+		UpdateFormSubtaskDueDate, DeleteFormSubtask, UpdateArchiveSearch,
+		AddFormNote, UpdateFormNoteText, DeleteFormNote, UpdateDetailNoteText:
 		return true
 	}
 	return false
@@ -237,6 +244,7 @@ func (p *Program) update(msg masc.Msg) (masc.Model, masc.Cmd) {
 
 			p.modal = ModalCommit
 			p.commitDiff = buildCommitDiff(p.repo, p.lastSavedKanban, p.lastSavedArchive, p.generateKanbanMarkdown(), p.generateArchiveMarkdown())
+			p.fillDefaultCommitMessage()
 			statusMsg := "Session restored. You have uncommitted changes."
 			if remoteKanbanChanged || remoteArchiveChanged {
 				statusMsg = "Session restored. Remote changes merged with your uncommitted changes."
@@ -273,6 +281,7 @@ func (p *Program) update(msg masc.Msg) (masc.Model, masc.Cmd) {
 		p.modal = ModalCommit
 		p.error = ""
 		p.commitDiff = buildCommitDiff(p.repo, p.lastSavedKanban, p.lastSavedArchive, p.generateKanbanMarkdown(), p.generateArchiveMarkdown())
+		p.fillDefaultCommitMessage()
 		return p, nil
 	case CommitResult:
 		if msg.Unauthorized {
@@ -303,6 +312,7 @@ func (p *Program) update(msg masc.Msg) (masc.Model, masc.Cmd) {
 		}
 		clearPendingChanges(p.repo.Repo)
 		p.commitMessageDraft = ""
+		p.commitMessageDefault = ""
 		if msg.OID != "" {
 			p.headOID = msg.OID
 		}
@@ -398,16 +408,19 @@ func (p *Program) update(msg masc.Msg) (masc.Model, masc.Cmd) {
 			p.detailTaskID = msg.TaskID
 			p.detailSubtaskText = ""
 			p.detailSubtaskDue = ""
+			p.detailNoteText = ""
 		case ModalEdit:
 			p.detailTaskID = ""
 			p.form = p.formForTask(msg.TaskID)
 			p.newSubtaskText = ""
 			p.newSubtaskDue = ""
+			p.newNoteText = ""
 			p.tagSuggestionsOpen = false
 		case ModalArchive:
 			p.archiveSearch = ""
 		case ModalCommit:
 			p.commitDiff = buildCommitDiff(p.repo, p.lastSavedKanban, p.lastSavedArchive, p.generateKanbanMarkdown(), p.generateArchiveMarkdown())
+			p.fillDefaultCommitMessage()
 		}
 		return p, nil
 	case OpenDetailFromTodo:
@@ -428,6 +441,8 @@ func (p *Program) update(msg masc.Msg) (masc.Model, masc.Cmd) {
 		p.newSubtaskDue = ""
 		p.detailSubtaskText = ""
 		p.detailSubtaskDue = ""
+		p.newNoteText = ""
+		p.detailNoteText = ""
 		p.tagSuggestionsOpen = false
 		return p, nil
 	case UpdateFormField:
@@ -449,8 +464,8 @@ func (p *Program) update(msg masc.Msg) (masc.Model, masc.Cmd) {
 			p.form.Completed = msg.Value
 		case "description":
 			p.form.Description = msg.Value
-		case "notes":
-			p.form.Notes = msg.Value
+		case "new_note_text":
+			p.newNoteText = msg.Value
 		case "new_subtask_text":
 			p.newSubtaskText = msg.Value
 		case "new_subtask_due":
@@ -549,12 +564,39 @@ func (p *Program) update(msg masc.Msg) (masc.Model, masc.Cmd) {
 			p.form.Subtasks = append(p.form.Subtasks[:msg.Index], p.form.Subtasks[msg.Index+1:]...)
 		}
 		return p, nil
+	case AddFormNote:
+		p.form.Notes = notes.Add(p.form.Notes, todayDate(), msg.Text)
+		p.newNoteText = ""
+		return p, nil
+	case UpdateFormNoteText:
+		if msg.Index >= 0 && msg.Index < len(p.form.Notes) {
+			p.form.Notes[msg.Index].Text = msg.Value
+		}
+		return p, nil
+	case DeleteFormNote:
+		if msg.Index >= 0 && msg.Index < len(p.form.Notes) {
+			p.form.Notes = append(p.form.Notes[:msg.Index], p.form.Notes[msg.Index+1:]...)
+		}
+		return p, nil
+	case UpdateDetailNoteText:
+		p.detailNoteText = msg.Value
+		return p, nil
+	case AddTaskNote:
+		if strings.TrimSpace(msg.Text) == "" {
+			return p, nil
+		}
+		p.updateTask(msg.TaskID, func(task *Task) {
+			task.Notes = notes.Add(task.Notes, todayDate(), msg.Text)
+		})
+		p.detailNoteText = ""
+		p.updatePendingChangesCache()
+		return p, nil
 	case AddTaskSubtask:
 		text := strings.TrimSpace(msg.Text)
 		if text == "" {
 			return p, nil
 		}
-		p.updateTaskSubtasks(msg.TaskID, func(task *Task) {
+		p.updateTask(msg.TaskID, func(task *Task) {
 			task.Subtasks = append(task.Subtasks, Subtask{ID: generateSubtaskID(), Text: text, DueDate: normalizeDueDate(msg.DueDate)})
 		})
 		p.detailSubtaskText = ""
@@ -562,7 +604,7 @@ func (p *Program) update(msg masc.Msg) (masc.Model, masc.Cmd) {
 		p.updatePendingChangesCache()
 		return p, nil
 	case ToggleTaskSubtask:
-		p.updateTaskSubtasks(msg.TaskID, func(task *Task) {
+		p.updateTask(msg.TaskID, func(task *Task) {
 			if msg.Index >= 0 && msg.Index < len(task.Subtasks) {
 				task.Subtasks[msg.Index].Completed = !task.Subtasks[msg.Index].Completed
 			}
@@ -570,7 +612,7 @@ func (p *Program) update(msg masc.Msg) (masc.Model, masc.Cmd) {
 		p.updatePendingChangesCache()
 		return p, nil
 	case UpdateTaskSubtaskText:
-		p.updateTaskSubtasks(msg.TaskID, func(task *Task) {
+		p.updateTask(msg.TaskID, func(task *Task) {
 			if msg.Index >= 0 && msg.Index < len(task.Subtasks) {
 				task.Subtasks[msg.Index].Text = msg.Value
 			}
@@ -578,7 +620,7 @@ func (p *Program) update(msg masc.Msg) (masc.Model, masc.Cmd) {
 		p.updatePendingChangesCache()
 		return p, nil
 	case UpdateTaskSubtaskDueDate:
-		p.updateTaskSubtasks(msg.TaskID, func(task *Task) {
+		p.updateTask(msg.TaskID, func(task *Task) {
 			if msg.Index >= 0 && msg.Index < len(task.Subtasks) {
 				task.Subtasks[msg.Index].DueDate = normalizeDueDate(msg.Value)
 			}
@@ -586,7 +628,7 @@ func (p *Program) update(msg masc.Msg) (masc.Model, masc.Cmd) {
 		p.updatePendingChangesCache()
 		return p, nil
 	case DeleteTaskSubtask:
-		p.updateTaskSubtasks(msg.TaskID, func(task *Task) {
+		p.updateTask(msg.TaskID, func(task *Task) {
 			if msg.Index >= 0 && msg.Index < len(task.Subtasks) {
 				task.Subtasks = append(task.Subtasks[:msg.Index], task.Subtasks[msg.Index+1:]...)
 			}
@@ -1687,7 +1729,7 @@ func (p *Program) renderDetailModal(send func(masc.Msg)) masc.ComponentOrHTML {
 							),
 						),
 					),
-					masc.If(task.Notes != "", elem.Div(
+					elem.Div(
 						masc.Markup(
 							masc.Style("margin-top", "1.5rem"),
 							masc.Style("padding-top", "1.5rem"),
@@ -1698,17 +1740,40 @@ func (p *Program) renderDetailModal(send func(masc.Msg)) masc.ComponentOrHTML {
 							masc.Style("color", "var(--text-secondary)"),
 							masc.Style("margin-bottom", "0.75rem"),
 							masc.Style("font-weight", "600"),
-						), masc.Text("Notes")),
-						elem.Div(masc.Markup(
-							masc.Style("line-height", "1.7"),
-							masc.Style("color", "var(--text)"),
-							masc.Style("background", "var(--bg)"),
-							masc.Style("padding", "1rem"),
-							masc.Style("border-radius", "8px"),
-							masc.Style("border-left", "4px solid var(--primary)"),
-							masc.UnsafeHTML(p.markdown.ToHTML(task.Notes)),
-						)),
-					)),
+						), masc.Text(fmt.Sprintf("Notes (%d)", len(task.Notes)))),
+						elem.Div(
+							masc.Markup(
+								masc.Style("display", "flex"),
+								masc.Style("gap", "0.5rem"),
+								masc.Style("margin-bottom", "0.75rem"),
+							),
+							elem.Input(masc.Markup(
+								masc.Property("type", "text"),
+								masc.Property("placeholder", "Add a note..."),
+								masc.Property("value", p.detailNoteText),
+								masc.Style("flex", "1 1 220px"),
+								masc.Style("padding", "0.5rem"),
+								masc.Style("border", "2px solid #cbd5e0"),
+								masc.Style("border-radius", "4px"),
+								masc.Style("font-size", "0.9rem"),
+								event.Input(func(e *masc.Event) {
+									send(UpdateDetailNoteText{Value: e.Target.Get("value").String()})
+								}),
+								event.KeyDown(func(e *masc.Event) {
+									if e.Get("key").String() == "Enter" {
+										send(AddTaskNote{TaskID: task.ID, Text: p.detailNoteText})
+									}
+								}),
+							)),
+							elem.Button(
+								masc.Markup(masc.Class("btn", "btn-primary"), masc.Style("padding", "0.5rem 1rem"), event.Click(func(e *masc.Event) {
+									send(AddTaskNote{TaskID: task.ID, Text: p.detailNoteText})
+								})),
+								masc.Text("+ Add"),
+							),
+						),
+						elem.Div(toMarkupChildren(p.renderDetailNotes(task.Notes))...),
+					),
 				),
 			),
 			elem.Div(
@@ -1764,6 +1829,100 @@ func detailMetaItem(label, value string, col, row int) masc.ComponentOrHTML {
 		), masc.Text(label)),
 		elem.Div(masc.Markup(masc.Style("font-weight", "500")), masc.Text(value)),
 	)
+}
+
+func (p *Program) renderDetailNotes(list []notes.Note) []masc.ComponentOrHTML {
+	items := make([]masc.ComponentOrHTML, 0, len(list))
+	for _, note := range list {
+		items = append(items, elem.Div(
+			masc.Markup(
+				masc.Style("line-height", "1.6"),
+				masc.Style("color", "var(--text)"),
+				masc.Style("background", "var(--bg)"),
+				masc.Style("padding", "0.5rem 0.75rem"),
+				masc.Style("margin-bottom", "0.5rem"),
+				masc.Style("border-radius", "8px"),
+				masc.Style("border-left", "4px solid var(--primary)"),
+			),
+			masc.If(note.Date != "", elem.Div(
+				masc.Markup(
+					masc.Style("font-size", "0.75rem"),
+					masc.Style("color", "var(--text-secondary)"),
+					masc.Style("font-weight", "600"),
+				),
+				masc.Text(note.Date),
+			)),
+			elem.Div(masc.Markup(masc.UnsafeHTML(p.markdown.ToHTML(note.Text)))),
+		))
+	}
+	return items
+}
+
+func renderFormNotes(list []notes.Note, send func(masc.Msg)) []masc.ComponentOrHTML {
+	items := make([]masc.ComponentOrHTML, 0, len(list))
+	for idx, note := range list {
+		index := idx
+		onInput := event.Input(func(e *masc.Event) {
+			send(UpdateFormNoteText{Index: index, Value: e.Target.Get("value").String()})
+		})
+		fieldStyle := []masc.Applyer{
+			masc.Property("value", note.Text),
+			masc.Style("flex", "1 1 0"),
+			masc.Style("min-width", "0"),
+			masc.Style("padding", "0.35rem"),
+			masc.Style("border", "1px solid #cbd5e0"),
+			masc.Style("border-radius", "4px"),
+			masc.Style("font-size", "0.85rem"),
+			masc.Style("background", "white"),
+			onInput,
+		}
+		// An input of type text drops newlines, so undated notes, which hold
+		// text written before notes were dated, and notes with more than one
+		// line use a textarea.
+		var field masc.ComponentOrHTML
+		if note.Date == "" || strings.Contains(note.Text, "\n") {
+			field = elem.TextArea(masc.Markup(append(fieldStyle, masc.Property("rows", "4"))...))
+		} else {
+			field = elem.Input(masc.Markup(append(fieldStyle, masc.Property("type", "text"))...))
+		}
+		date := note.Date
+		if date == "" {
+			date = "Undated"
+		}
+		items = append(items, elem.ListItem(
+			masc.Markup(
+				masc.Style("display", "flex"),
+				masc.Style("align-items", "flex-start"),
+				masc.Style("gap", "0.5rem"),
+				masc.Style("margin-bottom", "0.35rem"),
+			),
+			elem.Span(
+				masc.Markup(
+					masc.Style("flex", "0 0 6.5rem"),
+					masc.Style("padding-top", "0.4rem"),
+					masc.Style("font-size", "0.8rem"),
+					masc.Style("color", "var(--text-secondary)"),
+				),
+				masc.Text(date),
+			),
+			field,
+			elem.Button(
+				masc.Markup(
+					masc.Property("type", "button"),
+					masc.Style("background", "none"),
+					masc.Style("border", "none"),
+					masc.Style("flex", "0 0 auto"),
+					masc.Style("cursor", "pointer"),
+					masc.Style("color", "#e53e3e"),
+					masc.Style("font-size", "1rem"),
+					masc.Style("padding", "0.25rem"),
+					event.Click(func(e *masc.Event) { send(DeleteFormNote{Index: index}) }),
+				),
+				masc.Text("🗑️"),
+			),
+		))
+	}
+	return items
 }
 
 func renderDetailSubtasks(taskID string, subtasks []Subtask, send func(masc.Msg)) []masc.ComponentOrHTML {
@@ -2181,10 +2340,52 @@ func (p *Program) renderEditModal(send func(masc.Msg)) masc.ComponentOrHTML {
 				elem.Div(
 					masc.Markup(masc.Class("form-group")),
 					elem.Label(masc.Text("Notes")),
-					elem.TextArea(masc.Markup(
-						masc.Property("value", form.Notes),
-						event.Input(func(e *masc.Event) { send(UpdateFormField{Field: "notes", Value: e.Target.Get("value").String()}) }),
-					)),
+					elem.Div(
+						masc.Markup(
+							masc.Style("display", "flex"),
+							masc.Style("gap", "0.5rem"),
+							masc.Style("margin-bottom", "0.5rem"),
+						),
+						elem.Input(masc.Markup(
+							masc.Property("type", "text"),
+							masc.Property("placeholder", "Add a note..."),
+							masc.Property("value", p.newNoteText),
+							masc.Style("flex", "1 1 0"),
+							masc.Style("min-width", "0"),
+							masc.Style("padding", "0.5rem"),
+							masc.Style("border", "2px solid #cbd5e0"),
+							masc.Style("border-radius", "4px"),
+							masc.Style("font-size", "0.9rem"),
+							event.Input(func(e *masc.Event) {
+								send(UpdateFormField{Field: "new_note_text", Value: e.Target.Get("value").String()})
+							}),
+						)),
+						elem.Button(
+							masc.Markup(
+								masc.Class("btn", "btn-secondary"),
+								masc.Property("type", "button"),
+								masc.Style("padding", "0.5rem 1rem"),
+								masc.Style("flex", "0 0 auto"),
+								event.Click(func(e *masc.Event) {
+									if strings.TrimSpace(p.newNoteText) == "" {
+										return
+									}
+									send(AddFormNote{Text: p.newNoteText})
+								}),
+							),
+							masc.Text("+ Add"),
+						),
+					),
+					elem.UnorderedList(
+						append(
+							[]masc.MarkupOrChild{masc.Markup(
+								masc.Style("list-style", "none"),
+								masc.Style("padding", "0"),
+								masc.Style("margin", "0"),
+							)},
+							toMarkupChildren(renderFormNotes(form.Notes, send))...,
+						)...,
+					),
 				),
 				elem.Div(subtaskChildren...),
 				elem.Div(
@@ -2570,6 +2771,24 @@ func (p *Program) updatePendingChangesCache() {
 	p.cachedHasPendingChanges = p.repoLoaded && p.hasPendingCommitChanges()
 }
 
+// fillDefaultCommitMessage sets the commit message to the notes added since
+// the last commit, unless the user has written their own message.
+func (p *Program) fillDefaultCommitMessage() {
+	if strings.TrimSpace(p.commitMessageDraft) != "" && p.commitMessageDraft != p.commitMessageDefault {
+		return
+	}
+	p.commitMessageDefault = notes.CommitMessage(p.addedNotes())
+	p.commitMessageDraft = p.commitMessageDefault
+}
+
+// addedNotes returns the notes in the current board and archive that are not
+// in the last committed versions, oldest first within each task.
+func (p *Program) addedNotes() []notes.TaskNote {
+	_, savedTasks := parseKanban(p.lastSavedKanban)
+	savedTasks = append(savedTasks, parseArchive(p.lastSavedArchive)...)
+	return addedNotesByTask(savedTasks, append(append([]Task{}, p.tasks...), p.archived...))
+}
+
 type localStorageAdapter struct{}
 
 func (l localStorageAdapter) GetItem(key string) (string, bool) {
@@ -2886,6 +3105,10 @@ func (p *Program) handleSaveTask() (masc.Model, masc.Cmd) {
 		p.newSubtaskText = ""
 		p.newSubtaskDue = ""
 	}
+	if strings.TrimSpace(p.newNoteText) != "" {
+		p.form.Notes = notes.Add(p.form.Notes, todayDate(), p.newNoteText)
+		p.newNoteText = ""
+	}
 
 	form := p.form
 	title := strings.TrimSpace(form.Title)
@@ -2919,7 +3142,7 @@ func (p *Program) handleSaveTask() (masc.Model, masc.Cmd) {
 		task.Completed = strings.TrimSpace(form.Completed)
 		task.Description = strings.TrimSpace(form.Description)
 		task.Subtasks = form.Subtasks
-		task.Notes = strings.TrimSpace(form.Notes)
+		task.Notes = cleanNotes(form.Notes)
 		p.tasks[idx] = task
 		statusCmd := p.setStatus("Task updated.", true)
 		p.modal = ModalNone
@@ -2939,7 +3162,7 @@ func (p *Program) handleSaveTask() (masc.Model, masc.Cmd) {
 			Completed:   strings.TrimSpace(form.Completed),
 			Description: strings.TrimSpace(form.Description),
 			Subtasks:    form.Subtasks,
-			Notes:       strings.TrimSpace(form.Notes),
+			Notes:       cleanNotes(form.Notes),
 		}
 		p.tasks = append(p.tasks, newTask)
 		statusCmd := p.setStatus("Task created.", true)
@@ -3005,7 +3228,7 @@ func (p *Program) cloneTask(taskID string) (*Program, masc.Cmd) {
 		Completed:   "",
 		Description: original.Description,
 		Subtasks:    cloneSubtasks(original.Subtasks),
-		Notes:       original.Notes,
+		Notes:       append([]notes.Note{}, original.Notes...),
 	}
 	newTasks := make([]Task, 0, len(p.tasks)+1)
 	newTasks = append(newTasks, p.tasks[:idx+1]...)
@@ -3215,7 +3438,7 @@ func (p *Program) formForTask(taskID string) TaskForm {
 		Created:     task.Created,
 		Completed:   task.Completed,
 		Description: task.Description,
-		Notes:       task.Notes,
+		Notes:       append([]notes.Note{}, task.Notes...),
 		Subtasks:    append([]Subtask{}, task.Subtasks...),
 	}
 }
@@ -3238,7 +3461,7 @@ func (p *Program) taskIndexByID(taskID string) int {
 	return -1
 }
 
-func (p *Program) updateTaskSubtasks(taskID string, update func(*Task)) {
+func (p *Program) updateTask(taskID string, update func(*Task)) {
 	idx := p.taskIndexByID(taskID)
 	if idx < 0 {
 		return
@@ -3343,7 +3566,7 @@ func (p *Program) matchesFilters(task Task) bool {
 		search := strings.ToLower(p.search)
 		if !strings.Contains(strings.ToLower(task.Title), search) &&
 			!strings.Contains(strings.ToLower(task.Description), search) &&
-			!strings.Contains(strings.ToLower(task.Notes), search) {
+			!strings.Contains(strings.ToLower(notes.Text(task.Notes)), search) {
 			return false
 		}
 	}
@@ -3620,7 +3843,7 @@ func parseTask(id, title, content, status string) Task {
 
 	if idx := strings.Index(content, "**Notes**:"); idx >= 0 {
 		after := strings.TrimLeft(content[idx+len("**Notes**:"):], " \n")
-		task.Notes = strings.TrimRight(after, "\n")
+		task.Notes = notes.Parse(after)
 	}
 
 	return task
@@ -3747,8 +3970,8 @@ func (p *Program) generateKanbanMarkdown() string {
 					sb.WriteString(fmt.Sprintf("- [%s] %s%s [%s]\n", check, st.Text, due, st.ID))
 				}
 			}
-			if task.Notes != "" {
-				sb.WriteString("\n**Notes**:\n" + task.Notes + "\n")
+			if formatted := notes.Format(task.Notes); formatted != "" {
+				sb.WriteString("\n**Notes**:\n" + formatted + "\n")
 			}
 			sb.WriteString("\n")
 		}
@@ -3816,8 +4039,8 @@ func (p *Program) generateArchiveMarkdown() string {
 				sb.WriteString(fmt.Sprintf("- [%s] %s%s [%s]\n", check, st.Text, due, st.ID))
 			}
 		}
-		if task.Notes != "" {
-			sb.WriteString("\n**Notes**:\n" + task.Notes + "\n")
+		if formatted := notes.Format(task.Notes); formatted != "" {
+			sb.WriteString("\n**Notes**:\n" + formatted + "\n")
 		}
 		sb.WriteString("\n")
 	}
@@ -3865,6 +4088,39 @@ func generateTaskID() string {
 		randPart = "0" + randPart
 	}
 	return "TASK-" + ts + randPart
+}
+
+// addedNotesByTask returns the notes in after that are not on the task with
+// the same ID in before, oldest first within each task.
+func addedNotesByTask(before, after []Task) []notes.TaskNote {
+	saved := make(map[string][]notes.Note, len(before))
+	for _, task := range before {
+		saved[task.ID] = append(saved[task.ID], task.Notes...)
+	}
+	var added []notes.TaskNote
+	for _, task := range after {
+		taskAdded := notes.Added(saved[task.ID], task.Notes)
+		for i := len(taskAdded) - 1; i >= 0; i-- {
+			added = append(added, notes.TaskNote{TaskTitle: task.Title, Note: taskAdded[i]})
+		}
+	}
+	return added
+}
+
+// cleanNotes trims each note's text and drops notes left blank in the form.
+func cleanNotes(list []notes.Note) []notes.Note {
+	cleaned := make([]notes.Note, 0, len(list))
+	for _, note := range list {
+		note.Text = strings.TrimSpace(note.Text)
+		if note.Text != "" {
+			cleaned = append(cleaned, note)
+		}
+	}
+	return notes.Sort(cleaned)
+}
+
+func todayDate() string {
+	return time.Now().Format("2006-01-02")
 }
 
 func generateSubtaskID() string {

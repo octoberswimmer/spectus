@@ -2,6 +2,8 @@ package merge
 
 import (
 	"testing"
+
+	"github.com/octoberswimmer/spectus/internal/notes"
 )
 
 func TestMergeString(t *testing.T) {
@@ -178,7 +180,7 @@ func TestTasksEqual(t *testing.T) {
 		Assignees:   []string{"@user"},
 		Tags:        []string{"bug"},
 		Description: "Description",
-		Notes:       "Notes",
+		Notes:       undatedNotes("Notes"),
 		Subtasks: []Subtask{
 			{ID: "ST-001", Completed: false, Text: "Subtask 1", DueDate: ""},
 		},
@@ -241,7 +243,7 @@ func TestTasksEqual(t *testing.T) {
 
 	t.Run("different_notes", func(t *testing.T) {
 		other := baseTask
-		other.Notes = "Different notes"
+		other.Notes = undatedNotes("Different notes")
 		if TasksEqual(baseTask, other) {
 			t.Error("tasks with different notes should not be equal")
 		}
@@ -361,7 +363,7 @@ func TestMergeTask(t *testing.T) {
 		Modified:    "2024-01-01T00:00:00Z",
 		Description: "Original description",
 		Subtasks:    []Subtask{{ID: "ST-001", Text: "Original subtask"}},
-		Notes:       "Original notes",
+		Notes:       undatedNotes("Original notes"),
 	}
 
 	t.Run("no_changes_returns_base", func(t *testing.T) {
@@ -887,13 +889,13 @@ func TestConflictResolutionScenarios(t *testing.T) {
 			ID:     "TASK-001",
 			Title:  "Task",
 			Status: "todo",
-			Notes:  "Original notes",
+			Notes:  undatedNotes("Original notes"),
 		}
 		base := []Task{taskWithNotes}
 
 		// Local: update notes
 		localTask := taskWithNotes
-		localTask.Notes = "Updated notes by local"
+		localTask.Notes = undatedNotes("Updated notes by local")
 		local := []Task{localTask}
 
 		// Remote: unchanged
@@ -905,8 +907,8 @@ func TestConflictResolutionScenarios(t *testing.T) {
 			t.Fatalf("expected 1 task, got %d", len(tasks))
 		}
 
-		if tasks[0].Notes != "Updated notes by local" {
-			t.Errorf("expected local notes, got %q", tasks[0].Notes)
+		if !notes.Equal(tasks[0].Notes, undatedNotes("Updated notes by local")) {
+			t.Errorf("expected local notes, got %#v", tasks[0].Notes)
 		}
 	})
 
@@ -1216,7 +1218,7 @@ func TestMergeTaskAllProperties(t *testing.T) {
 		Completed:   "",
 		Description: "Base description",
 		Subtasks:    []Subtask{{ID: "ST-001", Text: "Base subtask", Completed: false}},
-		Notes:       "Base notes",
+		Notes:       undatedNotes("Base notes"),
 	}
 
 	// Local changes some properties
@@ -1232,7 +1234,7 @@ func TestMergeTaskAllProperties(t *testing.T) {
 		Completed:   "",
 		Description: "Base description",                                                // unchanged
 		Subtasks:    []Subtask{{ID: "ST-001", Text: "Base subtask", Completed: false}}, // unchanged
-		Notes:       "Local notes",                                                     // changed
+		Notes:       undatedNotes("Local notes"),                                       // changed
 	}
 
 	// Remote changes other properties
@@ -1248,7 +1250,7 @@ func TestMergeTaskAllProperties(t *testing.T) {
 		Completed:   "",
 		Description: "Remote description",                                              // changed
 		Subtasks:    []Subtask{{ID: "ST-001", Text: "Base subtask", Completed: false}}, // unchanged
-		Notes:       "Base notes",                                                      // unchanged
+		Notes:       undatedNotes("Base notes"),                                        // unchanged
 	}
 
 	result := MergeTask(base, local, remote)
@@ -1284,8 +1286,8 @@ func TestMergeTaskAllProperties(t *testing.T) {
 	}
 
 	// Notes: local changed, remote unchanged -> local
-	if result.Notes != "Local notes" {
-		t.Errorf("Notes: expected 'Local notes', got %q", result.Notes)
+	if !notes.Equal(result.Notes, undatedNotes("Local notes")) {
+		t.Errorf("Notes: expected 'Local notes', got %#v", result.Notes)
 	}
 
 	// Modified: use most recent
@@ -1444,4 +1446,29 @@ func TestDeleteTaskByID(t *testing.T) {
 			t.Errorf("expected 0 archived tasks, got %d", len(newArchived))
 		}
 	})
+}
+
+func undatedNotes(text string) []notes.Note {
+	return []notes.Note{{Text: text}}
+}
+
+func TestMergeTaskLists_keeps_dated_notes_added_locally_and_remotely(t *testing.T) {
+	baseNote := notes.Note{Date: "2026-10-01", Text: "Base"}
+	localNote := notes.Note{Date: "2026-10-19", Text: "Local"}
+	remoteNote := notes.Note{Date: "2026-10-18", Text: "Remote"}
+	task := Task{ID: "TASK-001", Title: "Task", Status: "todo", Notes: []notes.Note{baseNote}}
+
+	localTask := task
+	localTask.Notes = []notes.Note{localNote, baseNote}
+	remoteTask := task
+	remoteTask.Notes = []notes.Note{remoteNote, baseNote}
+
+	tasks := MergeTaskLists([]Task{task}, []Task{localTask}, []Task{remoteTask})
+	if len(tasks) != 1 {
+		t.Fatalf("expected 1 task, got %d", len(tasks))
+	}
+	want := []notes.Note{localNote, remoteNote, baseNote}
+	if !notes.Equal(tasks[0].Notes, want) {
+		t.Errorf("expected %#v, got %#v", want, tasks[0].Notes)
+	}
 }

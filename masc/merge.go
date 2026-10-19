@@ -2,7 +2,10 @@
 
 package main
 
-import "github.com/octoberswimmer/spectus/internal/merge"
+import (
+	"github.com/octoberswimmer/spectus/internal/merge"
+	"github.com/octoberswimmer/spectus/internal/notes"
+)
 
 // mergeKanban performs a 3-way merge of kanban content.
 // It applies local changes (relative to base) onto the remote content.
@@ -50,7 +53,7 @@ func toMergeTasks(tasks []Task) []merge.Task {
 			Completed:   t.Completed,
 			Description: t.Description,
 			Subtasks:    toMergeSubtasks(t.Subtasks),
-			Notes:       t.Notes,
+			Notes:       append([]notes.Note{}, t.Notes...),
 		}
 	}
 	return result
@@ -71,7 +74,7 @@ func fromMergeTasks(tasks []merge.Task) []Task {
 			Completed:   t.Completed,
 			Description: t.Description,
 			Subtasks:    fromMergeSubtasks(t.Subtasks),
-			Notes:       t.Notes,
+			Notes:       append([]notes.Note{}, t.Notes...),
 		}
 	}
 	return result

@@ -1,6 +1,10 @@
 package merge
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/octoberswimmer/spectus/internal/notes"
+)
 
 type Task struct {
 	ID          string
@@ -14,7 +18,7 @@ type Task struct {
 	Completed   string
 	Description string
 	Subtasks    []Subtask
-	Notes       string
+	Notes       []notes.Note
 }
 
 type Subtask struct {
@@ -123,7 +127,7 @@ func MergeTask(base, local, remote Task) Task {
 	}
 
 	// Notes
-	merged.Notes = MergeString(base.Notes, local.Notes, remote.Notes)
+	merged.Notes = notes.Merge(base.Notes, local.Notes, remote.Notes)
 
 	return merged
 }
@@ -171,7 +175,7 @@ func TasksEqual(a, b Task) bool {
 		a.Completed == b.Completed &&
 		a.Description == b.Description &&
 		SubtasksEqual(a.Subtasks, b.Subtasks) &&
-		a.Notes == b.Notes
+		notes.Equal(a.Notes, b.Notes)
 }
 
 func SubtasksEqual(a, b []Subtask) bool {
