@@ -349,6 +349,9 @@ type DeleteFormNote struct {
 	Index int
 }
 
+// DateChanged is sent at local midnight so task ages on the board are recomputed
+type DateChanged struct{}
+
 // UpdateDetailNoteText updates the new note input in the detail view
 type UpdateDetailNoteText struct {
 	Value string

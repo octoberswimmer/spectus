@@ -15,6 +15,7 @@ import (
 	"github.com/octoberswimmer/masc"
 	"github.com/octoberswimmer/masc/elem"
 	"github.com/octoberswimmer/masc/event"
+	"github.com/octoberswimmer/spectus/internal/age"
 	"github.com/octoberswimmer/spectus/internal/merge"
 	"github.com/octoberswimmer/spectus/internal/notes"
 	"github.com/octoberswimmer/spectus/internal/pending"
@@ -118,7 +119,17 @@ func NewProgram(cfg ClientConfig) *Program {
 }
 
 func (p *Program) Init() masc.Cmd {
-	return nil
+	return waitForNextDay()
+}
+
+// waitForNextDay sends DateChanged at the next local midnight. The board is
+// cached by boardVersion, so without this message a board left open would keep
+// showing the task ages computed on the previous day.
+func waitForNextDay() masc.Cmd {
+	return func() masc.Msg {
+		time.Sleep(age.UntilNextDay(time.Now()))
+		return DateChanged{}
+	}
 }
 
 func (p *Program) Update(msg masc.Msg) (masc.Model, masc.Cmd) {
@@ -372,6 +383,8 @@ func (p *Program) update(msg masc.Msg) (masc.Model, masc.Cmd) {
 			return p, batchCmds(statusCmd, p.commitCmd(message, files))
 		}
 		return p, nil
+	case DateChanged:
+		return p, waitForNextDay()
 	case ClearStatus:
 		if msg.Seq == p.statusSeq {
 			p.status = ""
@@ -1444,6 +1457,7 @@ func (p *Program) renderTaskCard(task Task, send func(masc.Msg)) masc.ComponentO
 		elem.Div(
 			masc.Markup(masc.Class("task-header")),
 			elem.Div(masc.Markup(masc.Class("task-id")), masc.Text(task.ID)),
+			p.renderTaskAge(task),
 			elem.Div(
 				masc.Markup(masc.Class("task-actions")),
 				elem.Button(
@@ -1499,7 +1513,6 @@ func (p *Program) renderTaskCard(task Task, send func(masc.Msg)) masc.ComponentO
 				toMarkupChildren(p.taskMetaItems(task))...,
 			)...,
 		),
-		masc.If(task.Modified != "", elem.Div(masc.Markup(masc.Class("task-modified")), masc.Text("Modified: "+task.Modified))),
 		masc.If(progress != "", elem.Div(
 			masc.Markup(masc.Class("task-subtasks")),
 			elem.Div(
@@ -1514,6 +1527,50 @@ func (p *Program) renderTaskCard(task Task, send func(masc.Msg)) masc.ComponentO
 	}
 
 	return elem.Div(append(cardMarkups, cardChildren...)...)
+}
+
+// renderTaskAge shows the time since a task was last modified, or since it was
+// created if it has no modified date. Hovering over it shows both. A 💤 marks a
+// task whose next dated incomplete subtask is more than 30 days away.
+func (p *Program) renderTaskAge(task Task) masc.MarkupOrChild {
+	now := time.Now()
+	date := firstNonEmpty(task.Modified, task.Created)
+
+	dueDates := make([]string, 0, len(task.Subtasks))
+	for _, st := range task.Subtasks {
+		if !st.Completed {
+			dueDates = append(dueDates, st.DueDate)
+		}
+	}
+	sleepingUntil := age.SleepingUntil(dueDates, now)
+
+	text := age.Label(date, now)
+	title := age.Summary(task.Created, task.Modified, now)
+	if sleepingUntil != "" {
+		text = strings.TrimSpace("💤 " + text)
+		title = strings.TrimSpace(title + "\nNext follow-up " + age.Label(sleepingUntil, now) + " (" + sleepingUntil + ")")
+	}
+	return masc.If(text != "", elem.Div(
+		masc.Markup(
+			masc.Class(p.taskAgeClasses(task, date, sleepingUntil, now)...),
+			masc.Attribute("title", title),
+		),
+		masc.Text(text),
+	))
+}
+
+// taskAgeClasses adds a color for how long ago date was. A task gets no color
+// if nothing is expected of it yet: it is finished, in a terminal column, or
+// has its next follow-up more than 30 days away.
+func (p *Program) taskAgeClasses(task Task, date, sleepingUntil string, now time.Time) []string {
+	classes := []string{"task-age"}
+	if task.Completed != "" || sleepingUntil != "" || p.columnIsTerminal(task.Status) {
+		return classes
+	}
+	if level := age.Level(date, now); level != "" {
+		classes = append(classes, "task-age-"+level)
+	}
+	return classes
 }
 
 func (p *Program) taskMetaItems(task Task) []masc.ComponentOrHTML {
@@ -2507,7 +2564,7 @@ func (p *Program) renderColumnsModal(send func(masc.Msg)) masc.ComponentOrHTML {
 		items = append(items, elem.Div(
 			masc.Markup(masc.Class("summary-card")),
 			elem.Div(
-				masc.Markup(masc.Style("display", "grid"), masc.Style("gap", "0.5rem"), masc.Style("grid-template-columns", "auto 1fr 1fr auto"), masc.Style("align-items", "center")),
+				masc.Markup(masc.Style("display", "grid"), masc.Style("gap", "0.5rem"), masc.Style("grid-template-columns", "auto 1fr 1fr auto auto"), masc.Style("align-items", "center")),
 				elem.Div(
 					elem.Button(masc.Markup(masc.Class("btn", "btn-secondary"), event.Click(func(e *masc.Event) { send(MoveColumn{Index: index, Direction: -1}) })), masc.Text("↑")),
 					elem.Button(masc.Markup(masc.Class("btn", "btn-secondary"), event.Click(func(e *masc.Event) { send(MoveColumn{Index: index, Direction: 1}) })), masc.Text("↓")),
@@ -2526,6 +2583,20 @@ func (p *Program) renderColumnsModal(send func(masc.Msg)) masc.ComponentOrHTML {
 						send(UpdateColumn{Index: index, Field: "id", Value: e.Target.Get("value").String()})
 					}),
 				)),
+				elem.Label(
+					masc.Markup(
+						masc.Class("column-terminal"),
+						masc.Attribute("title", "Work has ended in this column, so task ages are not color coded"),
+					),
+					elem.Input(masc.Markup(
+						masc.Property("type", "checkbox"),
+						masc.Property("checked", col.Terminal),
+						event.Change(func(e *masc.Event) {
+							send(UpdateColumn{Index: index, Field: "terminal", Value: fmt.Sprint(e.Target.Get("checked").Bool())})
+						}),
+					)),
+					masc.Text("Terminal"),
+				),
 				elem.Button(
 					masc.Markup(
 						masc.Class("btn", "btn-ghost"),
@@ -3398,6 +3469,8 @@ func (p *Program) updateColumn(index int, field, value string) {
 		p.config.Columns[index].Name = value
 	case "id":
 		p.config.Columns[index].ID = value
+	case "terminal":
+		p.config.Columns[index].Terminal = value == "true"
 	}
 }
 
@@ -3485,6 +3558,15 @@ func (p *Program) columnExists(id string) bool {
 	for _, col := range p.config.Columns {
 		if col.ID == id {
 			return true
+		}
+	}
+	return false
+}
+
+func (p *Program) columnIsTerminal(id string) bool {
+	for _, col := range p.config.Columns {
+		if col.ID == id {
+			return col.Terminal
 		}
 	}
 	return false
@@ -3667,6 +3749,10 @@ func parseKanban(content string) (BoardConfig, []Task) {
 					config.Columns = append(config.Columns, Column{Name: strings.TrimSpace(parts[1]), ID: strings.TrimSpace(parts[2])})
 				}
 			}
+		}
+		terminal := parseTerminalColumns(configText)
+		for i := range config.Columns {
+			config.Columns[i].Terminal = terminal[config.Columns[i].ID]
 		}
 		if match := regexp.MustCompile(`\*\*Categories\*\*:\s*(.+)`).FindStringSubmatch(configText); len(match) > 1 {
 			config.Categories = splitCSV(match[1])
@@ -3906,6 +3992,15 @@ func (p *Program) generateKanbanMarkdown() string {
 		sb.WriteString(col.Name + " (" + col.ID + ")")
 	}
 	sb.WriteString("\n\n")
+	var terminalIDs []string
+	for _, col := range config.Columns {
+		if col.Terminal {
+			terminalIDs = append(terminalIDs, col.ID)
+		}
+	}
+	if line := formatTerminalColumns(terminalIDs); line != "" {
+		sb.WriteString(line + "\n\n")
+	}
 	sb.WriteString("**Categories**: " + strings.Join(categories, ", ") + "\n\n")
 	sb.WriteString("**Users**: " + strings.Join(users, ", ") + "\n\n")
 	sb.WriteString("**Tags**: " + joinTags(tags) + "\n\n")

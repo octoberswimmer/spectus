@@ -8,6 +8,9 @@ Spectus is a port of [MarkdownTaskManager](https://github.com/ioniks/MarkdownTas
 - Load a repo + markdown paths from the UI.
 - Edit tasks, subtasks, tags, and columns.
 - Add dated notes to tasks, shown newest first.
+- Show the time since each task was last modified at the top right of its card, such as `4d ago`. Hover over it for the time since creation and modification, with the exact dates. The age is green up to 7 days, amber up to 30 days, and red after that. It stays gray for finished tasks, tasks in terminal columns, and tasks marked 💤.
+- Mark a card with 💤 when its earliest incomplete subtask with a due date is more than 30 days away.
+- Mark columns as terminal in the Columns dialog, for columns where work has ended such as Sold and No Sale.
 - Archive and restore tasks.
 - Commit changes directly to the repo (default branch).
 - Persist repo settings in localStorage per user.
@@ -91,6 +94,17 @@ Notes text written before this format, or any other text in the Notes section th
 When you open the commit dialog, the commit message defaults to the notes added since the last commit, each written as `<task title>: <note text>` without its date, with a blank line between notes. Editing the message replaces the default.
 
 When remote changes are merged with uncommitted local changes, notes added on either side are kept.
+
+## Terminal Columns
+A terminal column is one where work has ended. Task ages in it are not color coded. The Columns dialog has a Terminal checkbox for each column, and `kanban.md` lists the terminal column IDs in the configuration:
+
+```markdown
+**Columns**: 📝 Prospect (prospect) | 💵 Sold (sold) | 👎No Sale (no-sale)
+
+**Terminal Columns**: sold, no-sale
+```
+
+The line is omitted when no column is terminal.
 
 ## File Structure
 - `kanban.md` - Active tasks organized by column

@@ -59,6 +59,9 @@ type BoardConfig struct {
 type Column struct {
 	Name string
 	ID   string
+	// Terminal marks a column where work has ended, such as Sold or No Sale.
+	// Task ages in it are not color coded.
+	Terminal bool
 }
 
 // Task represents a kanban task
