@@ -100,3 +100,39 @@ func TestTaskAgeClasses_colors_only_active_tasks_in_non_terminal_columns(t *test
 		})
 	}
 }
+
+func TestMatchesFilters_filters_by_created_and_modified_age(t *testing.T) {
+	now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+	oldUntouched := Task{ID: "a", Created: "2026-08-01"}
+	oldRecentlyModified := Task{ID: "b", Created: "2026-08-01", Modified: "2026-11-25"}
+	newTask := Task{ID: "c", Created: "2026-11-26"}
+	undated := Task{ID: "d"}
+	tasks := []Task{oldUntouched, oldRecentlyModified, newTask, undated}
+
+	tests := []struct {
+		name    string
+		filters []Filter
+		want    []string
+	}{
+		{"created older than 30 days", []Filter{{Type: "created", Value: ">30"}}, []string{"a", "b"}},
+		{"created in the last 7 days", []Filter{{Type: "created", Value: "<=7"}}, []string{"c"}},
+		{"modified older than 30 days uses created date when unmodified", []Filter{{Type: "modified", Value: ">30"}}, []string{"a"}},
+		{"modified in the last 7 days", []Filter{{Type: "modified", Value: "<=7"}}, []string{"b", "c"}},
+		{"created and modified filters both apply", []Filter{{Type: "created", Value: ">30"}, {Type: "modified", Value: "<=7"}}, []string{"b"}},
+		{"filters of one type match either value", []Filter{{Type: "created", Value: "<=0"}, {Type: "created", Value: ">90"}}, []string{"a", "b"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := &Program{filters: tt.filters}
+			var got []string
+			for _, task := range tasks {
+				if p.matchesFilters(task, now) {
+					got = append(got, task.ID)
+				}
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("matched %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

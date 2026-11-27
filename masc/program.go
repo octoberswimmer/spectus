@@ -1314,48 +1314,11 @@ func (p *Program) renderFilterBar(send func(masc.Msg)) masc.ComponentOrHTML {
 			),
 			elem.Div(
 				masc.Markup(masc.Class("filter-row")),
-				elem.Div(
-					masc.Markup(masc.Class("filter-group")),
-					elem.Label(masc.Text("Tags:")),
-					elem.Select(
-						append([]masc.MarkupOrChild{
-							masc.Markup(
-								masc.Property("value", ""),
-								event.Change(func(e *masc.Event) {
-									send(AddFilter{Type: "tag", Value: e.Target.Get("value").String()})
-								}),
-							),
-						}, toMarkupChildren(tagOptions)...)...,
-					),
-				),
-				elem.Div(
-					masc.Markup(masc.Class("filter-group")),
-					elem.Label(masc.Text("Category:")),
-					elem.Select(
-						append([]masc.MarkupOrChild{
-							masc.Markup(
-								masc.Property("value", ""),
-								event.Change(func(e *masc.Event) {
-									send(AddFilter{Type: "category", Value: e.Target.Get("value").String()})
-								}),
-							),
-						}, toMarkupChildren(catOptions)...)...,
-					),
-				),
-				elem.Div(
-					masc.Markup(masc.Class("filter-group")),
-					elem.Label(masc.Text("User:")),
-					elem.Select(
-						append([]masc.MarkupOrChild{
-							masc.Markup(
-								masc.Property("value", ""),
-								event.Change(func(e *masc.Event) {
-									send(AddFilter{Type: "user", Value: e.Target.Get("value").String()})
-								}),
-							),
-						}, toMarkupChildren(userOptions)...)...,
-					),
-				),
+				renderFilterSelect("Tags:", "tag", tagOptions, send),
+				renderFilterSelect("Category:", "category", catOptions, send),
+				renderFilterSelect("User:", "user", userOptions, send),
+				renderFilterSelect("Created:", "created", ageFilterOptions(), send),
+				renderFilterSelect("Modified:", "modified", ageFilterOptions(), send),
 				elem.Button(
 					masc.Markup(masc.Class("btn", "btn-secondary"), event.Click(func(e *masc.Event) { send(ClearFilters{}) })),
 					masc.Text("✕ Clear all"),
@@ -1368,12 +1331,47 @@ func (p *Program) renderFilterBar(send func(masc.Msg)) masc.ComponentOrHTML {
 	)
 }
 
+// ageFilterOptions returns the options for a created or modified age filter
+// dropdown. Each dropdown needs its own option nodes.
+func ageFilterOptions() []masc.ComponentOrHTML {
+	options := make([]masc.ComponentOrHTML, 0, len(age.FilterOptions)+1)
+	options = append(options, elem.Option(masc.Markup(masc.Property("value", "")), masc.Text("Select…")))
+	for _, opt := range age.FilterOptions {
+		options = append(options, elem.Option(masc.Markup(masc.Property("value", opt.Value)), masc.Text(opt.Label)))
+	}
+	return options
+}
+
+// renderFilterSelect returns a labeled dropdown that adds a filter of
+// filterType with the chosen option's value.
+func renderFilterSelect(label, filterType string, options []masc.ComponentOrHTML, send func(masc.Msg)) masc.ComponentOrHTML {
+	return elem.Div(
+		masc.Markup(masc.Class("filter-group")),
+		elem.Label(masc.Text(label)),
+		elem.Select(
+			append([]masc.MarkupOrChild{
+				masc.Markup(
+					masc.Property("value", ""),
+					event.Change(func(e *masc.Event) {
+						send(AddFilter{Type: filterType, Value: e.Target.Get("value").String()})
+					}),
+				),
+			}, toMarkupChildren(options)...)...,
+		),
+	)
+}
+
 func (p *Program) renderFilterPills(send func(masc.Msg)) []masc.ComponentOrHTML {
 	pills := make([]masc.ComponentOrHTML, 0, len(p.filters))
 	for idx, f := range p.filters {
 		display := f.Value
-		if f.Type == "user" && f.Value != "<unassigned>" {
+		switch {
+		case f.Type == "user" && f.Value != "<unassigned>":
 			display = p.fullUserFormat(f.Value)
+		case f.Type == "created":
+			display = "Created: " + age.DescribeFilter(f.Value)
+		case f.Type == "modified":
+			display = "Modified: " + age.DescribeFilter(f.Value)
 		}
 		pills = append(pills, elem.Div(
 			masc.Markup(masc.Class("filter-pill")),
@@ -3590,11 +3588,12 @@ func (p *Program) statusName(id string) string {
 
 func (p *Program) filteredTasks(columnID string) []Task {
 	filtered := make([]Task, 0)
+	now := time.Now()
 	for _, task := range p.tasks {
 		if task.Status != columnID {
 			continue
 		}
-		if !p.matchesFilters(task) {
+		if !p.matchesFilters(task, now) {
 			continue
 		}
 		filtered = append(filtered, task)
@@ -3602,7 +3601,10 @@ func (p *Program) filteredTasks(columnID string) []Task {
 	return filtered
 }
 
-func (p *Program) matchesFilters(task Task) bool {
+// matchesFilters reports whether task matches the search text and, for each
+// filter type, at least one filter of that type. A modified age filter uses the
+// created date of a task that has no modified date, as the card age does.
+func (p *Program) matchesFilters(task Task, now time.Time) bool {
 	if len(p.filters) > 0 {
 		byType := map[string][]string{}
 		for _, f := range p.filters {
@@ -3633,6 +3635,17 @@ func (p *Program) matchesFilters(task Task) bool {
 							break
 						}
 					} else if hasAssignee(task.Assignees, value) {
+						matchesType = true
+						break
+					}
+				}
+			case "created", "modified":
+				date := task.Created
+				if ftype == "modified" {
+					date = firstNonEmpty(task.Modified, task.Created)
+				}
+				for _, value := range values {
+					if age.Matches(date, value, now) {
 						matchesType = true
 						break
 					}

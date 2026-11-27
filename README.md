@@ -9,6 +9,7 @@ Spectus is a port of [MarkdownTaskManager](https://github.com/ioniks/MarkdownTas
 - Edit tasks, subtasks, tags, and columns.
 - Add dated notes to tasks, shown newest first.
 - Show the time since each task was last modified at the top right of its card, such as `4d ago`. Hover over it for the time since creation and modification, with the exact dates. The age is green up to 7 days, amber up to 30 days, and red after that. It stays gray for finished tasks, tasks in terminal columns, and tasks marked 💤.
+- Filter tasks by age with the Created and Modified dropdowns: today, the last 7 or 30 days, or older than 7 days, 30 days, 90 days, or 1 year. The Modified filter uses the created date of a task that has never been modified, as the card age does. A task without the date does not match. Several age filters of the same kind show tasks matching any of them, and Created and Modified filters together show tasks matching both.
 - Mark a card with 💤 when its earliest incomplete subtask with a due date is more than 30 days away.
 - Mark columns as terminal in the Columns dialog, for columns where work has ended such as Sold and No Sale.
 - Archive and restore tasks.
